@@ -34,6 +34,44 @@ GET $OPENSANDBOX_IDENTITY_ENDPOINT
 The endpoint already encodes the **server-pinned** AgentIdentity, so the sandbox cannot choose
 or override which identity it runs as.
 
+## Why a per-pod sidecar (and not a shared token service)
+
+The token-minting *API* — `GET → {token}` — is trivial, and a single cluster-internal service
+could expose the exact same call. So the sidecar is **not** justified by *how* tokens are handed
+out. It is justified by **where the trust boundary sits**, and the guiding assumption of a
+sandbox: **the code inside it is untrusted.**
+
+Against that assumption, a shared token service and a per-pod sidecar differ in ways that matter:
+
+- **Reachability is the boundary.** A shared service that can mint identity tokens for the whole
+  fleet is reachable over the cluster network. An untrusted sandbox has a *network route* to it;
+  the only fence is a NetworkPolicy — one CNI bug or mis-written rule away from cross-tenant token
+  theft. A sidecar's endpoint lives on `localhost:5000` inside the pod's own network namespace, so
+  other sandboxes **physically cannot reach it** — isolation is a namespace fact, not a policy that
+  must be kept correct.
+- **No shared high-value target.** A fleet-wide minter that holds the Blueprint credential is a
+  single blast-radius sink: compromise it once, impersonate everyone. The sidecar distributes that
+  capability per-pod, with no central node to attack.
+- **The token never goes on the wire.** With a shared service the token crosses the network
+  (requiring mTLS, plus a client credential the sandbox must itself hold — reintroducing the very
+  "where do credentials live" problem) and is visible to the mesh/CNI. With a sidecar the token
+  never leaves the pod.
+- **Lifecycle.** The minter lives and dies with the pod; there is never a token service still
+  issuing for a sandbox that is already gone.
+
+In short: a shared service bets isolation on the correctness of network policy; the sidecar makes
+it a namespace-level physical fact. For workloads that run untrusted code, that trade is worth the
+extra container.
+
+> **Scope of what this buys today.** The isolation above (localhost-only reachability, no shared
+> minter) holds now. The *stronger* per-pod claim — that the platform itself attests each pod's
+> identity — is only partially realized here: every sandbox runs under one server-owned
+> ServiceAccount and one Blueprint, and the specific AgentIdentity is selected by the
+> `?AgentIdentity=<id>` query the server bakes into the endpoint (a server-side pin, but a *soft*
+> one at the sidecar layer). To make the identity pin *hard*, either (a) lock the sidecar to a
+> single AgentIdentity so a caller-forged query cannot switch it, or (b) give each agent identity
+> its own SA + Blueprint so the pod's projected token can only exchange for its intended identity.
+
 ## Configuration
 
 Selected by name; all Entra specifics live in the neutral **`[identity.options]`** bag (the core
@@ -51,6 +89,8 @@ tenant_id           = "00000000-0000-0000-0000-000000000000"   # Entra tenant (d
 blueprint_client_id = "11111111-1111-1111-1111-111111111111"   # Agent Identity Blueprint app
 service_account     = "opensandbox-agent-identity"             # server-owned WI ServiceAccount
 # sidecar_image     = "mcr.microsoft.com/entra-sdk/auth-sidecar:1.0.0-azurelinux3.0-distroless"
+# downstreams       = ["Graph"]   # which APIs the sidecar mints tokens for; first is the default
+#                                 # the sandbox endpoint targets. Built-ins: "Graph", "Arm".
 
 # Map an authorizable binding ref → the pinned AgentIdentity client-id it runs as.
 # The ref is what a caller names; the client-id is NEVER caller input (server-pinned).
@@ -65,6 +105,7 @@ staging-writer = "33333333-3333-3333-3333-333333333333"
 | `blueprint_client_id` | yes | The Agent Identity **Blueprint** app's client-id. The pod's ServiceAccount is federated to this app; the sidecar authenticates as it. |
 | `service_account` | yes | Name of the **server-owned**, workload-identity-annotated ServiceAccount the sandbox pod runs under. Referenced by name only — never created per-sandbox. |
 | `sidecar_image` | no | Entra auth-sidecar image. Defaults to the pinned MCR image. |
+| `downstreams` | no | Which APIs the sidecar can mint app tokens for. Built-in names: `Graph` (graph.microsoft.com, authorized by Graph **app-permissions**, inheritable from the Blueprint) and `Arm` (management.azure.com, authorized by **Azure RBAC** role assignments on the agent's object-id, **not** inheritable). Defaults to `["Graph"]`; the first entry is the default the sandbox endpoint (`/AuthorizationHeaderUnauthenticated/<key>`) targets. |
 | `agent_identities` | no | `ref → AgentIdentity client-id` map. A ref absent here is **denied** (403), never run without an identity. |
 
 ## Prerequisite: the server-owned ServiceAccount (provision once)

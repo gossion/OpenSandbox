@@ -34,10 +34,13 @@ from opensandbox_server.integrations.azure_entra.config import (
     AzureEntraConfig,
 )
 from opensandbox_server.integrations.azure_entra.sidecar import (
+    ARM_DOWNSTREAM,
     DEFAULT_SIDECAR_IMAGE,
+    GRAPH_DOWNSTREAM,
     SIDECAR_PORT,
     build_sidecar_container,
     build_token_endpoint,
+    resolve_downstream,
 )
 from opensandbox_server.services.k8s.identity_helper import (
     IdentityBinding,
@@ -124,6 +127,40 @@ class TestBuildSidecarContainer:
         assert c["readinessProbe"]["httpGet"]["port"] == SIDECAR_PORT
         assert c["livenessProbe"]["httpGet"]["port"] == SIDECAR_PORT
 
+    def test_arm_downstream_wires_arm_env_and_scope(self):
+        env = _env(
+            build_sidecar_container(
+                tenant_id=TENANT_ID,
+                blueprint_client_id=BLUEPRINT_CLIENT_ID,
+                downstreams=[ARM_DOWNSTREAM],
+            )
+        )
+        assert env["DownstreamApis__Arm__BaseUrl"] == "https://management.azure.com"
+        assert env["DownstreamApis__Arm__Scopes__0"] == "https://management.azure.com/.default"
+        assert env["DownstreamApis__Arm__RequestAppToken"] == "true"
+        # Graph is no longer wired when only ARM is requested.
+        assert "DownstreamApis__Graph__BaseUrl" not in env
+
+    def test_multiple_downstreams_all_wired(self):
+        env = _env(
+            build_sidecar_container(
+                tenant_id=TENANT_ID,
+                blueprint_client_id=BLUEPRINT_CLIENT_ID,
+                downstreams=[ARM_DOWNSTREAM, GRAPH_DOWNSTREAM],
+            )
+        )
+        assert "DownstreamApis__Arm__BaseUrl" in env
+        assert "DownstreamApis__Graph__BaseUrl" in env
+
+
+class TestResolveDownstream:
+    def test_known_names_case_insensitive(self):
+        assert resolve_downstream("graph") is GRAPH_DOWNSTREAM
+        assert resolve_downstream("ARM") is ARM_DOWNSTREAM
+
+    def test_unknown_name_returns_none(self):
+        assert resolve_downstream("keyvault") is None
+
 
 class TestBuildTokenEndpoint:
     def test_pins_agent_identity_in_query(self):
@@ -159,6 +196,26 @@ class TestAzureEntraConfig:
     def test_wi_constants(self):
         assert WORKLOAD_IDENTITY_USE_LABEL == "azure.workload.identity/use"
         assert WORKLOAD_IDENTITY_CLIENT_ID_ANNOTATION == "azure.workload.identity/client-id"
+
+    def test_downstreams_default_to_graph(self):
+        cfg = AzureEntraConfig.from_options(OPTIONS)
+        assert cfg.downstreams == ["Graph"]
+        assert cfg.default_service_key == "Graph"
+
+    def test_arm_downstream_config(self):
+        opts = dict(OPTIONS, downstreams=["Arm", "Graph"])
+        cfg = AzureEntraConfig.from_options(opts)
+        assert cfg.default_service_key == "Arm"
+        keys = [ds.service_key for ds in cfg.downstream_objects()]
+        assert keys == ["Arm", "Graph"]
+
+    def test_unknown_downstream_rejected(self):
+        with pytest.raises(ValidationError):
+            AzureEntraConfig.from_options(dict(OPTIONS, downstreams=["keyvault"]))
+
+    def test_empty_downstreams_rejected(self):
+        with pytest.raises(ValidationError):
+            AzureEntraConfig.from_options(dict(OPTIONS, downstreams=[]))
 
 
 # --- resolver ------------------------------------------------------------------
@@ -225,6 +282,17 @@ class TestResolve:
         req = _Request(extensions={IDENTITY_BINDING_KEY: "prod-reader"})
         with pytest.raises(IdentityNotAuthorizedError):
             resolve(req, _AppConfig(options=None), "team-alpha")
+
+    def test_arm_binding_targets_arm_endpoint(self):
+        opts = dict(OPTIONS, downstreams=["Arm"])
+        req = _Request(extensions={IDENTITY_BINDING_KEY: "prod-reader"})
+        binding = resolve(req, _AppConfig(opts), "team-alpha")
+        assert binding is not None and binding.endpoint is not None
+        assert "/Arm?" in binding.endpoint
+        assert f"AgentIdentity={PROD_AGENT_ID}" in binding.endpoint
+        # Sidecar wires the ARM downstream.
+        env = _env(binding.sidecar)
+        assert "DownstreamApis__Arm__BaseUrl" in env
 
 
 class TestRegister:

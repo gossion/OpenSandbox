@@ -35,11 +35,15 @@ The core never interprets these keys — only this adapter does. Example TOML::
 
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from opensandbox_server.integrations.azure_entra.sidecar import DEFAULT_SIDECAR_IMAGE
+from opensandbox_server.integrations.azure_entra.sidecar import (
+    DEFAULT_SIDECAR_IMAGE,
+    Downstream,
+    resolve_downstream,
+)
 
 # Workload-identity opt-in label the pod template must carry.
 WORKLOAD_IDENTITY_USE_LABEL = "azure.workload.identity/use"
@@ -82,10 +86,41 @@ class AzureEntraConfig(BaseModel):
             "so a caller cannot choose which identity the sandbox runs as."
         ),
     )
+    downstreams: List[str] = Field(
+        default_factory=lambda: ["Graph"],
+        description=(
+            "Downstream APIs the sidecar can mint app tokens for. Built-in names: "
+            "'Graph' (graph.microsoft.com, authorized by Graph app-permissions) and "
+            "'Arm' (management.azure.com, authorized by Azure RBAC role assignments). "
+            "The first entry is the default the sandbox endpoint targets."
+        ),
+    )
+
+    @field_validator("downstreams")
+    @classmethod
+    def _validate_downstreams(cls, value: List[str]) -> List[str]:
+        if not value:
+            raise ValueError("downstreams must not be empty")
+        for name in value:
+            if resolve_downstream(name) is None:
+                raise ValueError(f"unknown downstream '{name}'; supported: Graph, Arm")
+        return value
 
     def resolve_agent_identity(self, binding_ref: str) -> Optional[str]:
         """Return the server-pinned AgentIdentity client-id for a binding ref."""
         return self.agent_identities.get(binding_ref)
+
+    def downstream_objects(self) -> List[Downstream]:
+        """Resolve configured downstream names to Downstream specs."""
+        resolved = [resolve_downstream(name) for name in self.downstreams]
+        return [ds for ds in resolved if ds is not None]
+
+    @property
+    def default_service_key(self) -> str:
+        """Service key the sandbox token endpoint targets (first downstream)."""
+        ds = resolve_downstream(self.downstreams[0])
+        assert ds is not None  # guaranteed by the validator
+        return ds.service_key
 
     @classmethod
     def from_options(cls, options: Mapping[str, Any]) -> "AzureEntraConfig":

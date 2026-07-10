@@ -94,6 +94,7 @@ def resolve(
         tenant_id=config.tenant_id,
         blueprint_client_id=config.blueprint_client_id,
         sidecar_image=config.sidecar_image,
+        downstreams=config.downstream_objects(),
     )
 
     logger.info(
@@ -107,7 +108,10 @@ def resolve(
         sa_name=config.service_account,
         # Bake the server-pinned AgentIdentity into the endpoint the sandbox
         # GETs, so the sandbox never supplies (or can override) the identity.
-        endpoint=build_token_endpoint(agent_identity_client_id),
+        # The endpoint targets the default (first) configured downstream.
+        endpoint=build_token_endpoint(
+            agent_identity_client_id, service_key=config.default_service_key
+        ),
         pod_labels={WORKLOAD_IDENTITY_USE_LABEL: "true"},
     )
 
