@@ -31,6 +31,7 @@ from opensandbox_server.config import (
     DEFAULT_CONFIG_PATH,
     DockerConfig,
     EgressConfig,
+    IdentityConfig,
     IngressConfig,
     KubernetesRuntimeConfig,
     RenewIntentConfig,
@@ -246,6 +247,15 @@ def render_full_config(destination: str | Path | None = None, *, force: bool = F
             "egress",
             EgressConfig,
             extra_comments=["Used when networkPolicy is provided. Requires docker.network_mode = \"bridge\"."],
+        ),
+        _render_section(
+            "identity",
+            IdentityConfig,
+            extra_comments=[
+                "Agent-identity binding: top-level section (not under [server]). "
+                "Set resolver to a registered identity resolver name to allow bindings; "
+                "leave unset to deny all requested bindings."
+            ],
         ),
         _render_section(
             "kubernetes",

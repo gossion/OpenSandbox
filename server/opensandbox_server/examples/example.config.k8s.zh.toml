@@ -89,3 +89,16 @@ redis.enabled = false
 # redis.dsn = "redis://127.0.0.1:6379/0"
 # redis.queue_key = "opensandbox:renew:intent"
 # redis.consumer_concurrency = 8
+
+# 智能体身份绑定。默认关闭（未配置 resolver ⇒ 所有请求的绑定都会被拒绝）。
+# 通过按名称选择的、核心之外的 resolver 适配器，将 sandbox 绑定到一个云身份；
+# sandbox 镜像中不会写入任何凭据。详见 server/configuration.md 以及所选适配器的
+# README。取消注释并设置 resolver 即可启用。
+# [identity]
+# resolver = "<adapter-name>"          # 对应 integrations/<name>，在启动时注册
+#
+# [identity.grants]                     # 默认拒绝的 调用方→绑定引用 授权
+# path = "/etc/opensandbox/identity_grants.toml"
+#
+# [identity.options]                    # 对核心不透明；仅由适配器解析
+# # key = "value"                       # 具体字段见适配器 README

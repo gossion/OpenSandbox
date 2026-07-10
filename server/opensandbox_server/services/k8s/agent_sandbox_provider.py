@@ -31,6 +31,7 @@ from opensandbox_server.services.k8s.agent_sandbox_template import AgentSandboxT
 from opensandbox_server.services.validators import ensure_egress_runtime_compatible
 from opensandbox_server.services.k8s.client import K8sClient
 from opensandbox_server.services.k8s.egress_helper import apply_egress_to_spec
+from opensandbox_server.services.k8s.identity_helper import IdentityBinding, apply_identity_to_spec
 from opensandbox_server.services.k8s.provider_common import (
     _build_execd_init_container,
     _build_main_container,
@@ -142,6 +143,7 @@ class AgentSandboxProvider(WorkloadProvider):
         credential_proxy_enabled: bool = False,
         resource_requests: Optional[Dict[str, str]] = None,
         egress_env: Optional[Dict[str, Optional[str]]] = None,
+        identity_binding: Optional[IdentityBinding] = None,
     ) -> Dict[str, Any]:
         """Create an agent-sandbox Sandbox CRD workload."""
         if is_windows_profile(platform):
@@ -170,6 +172,17 @@ class AgentSandboxProvider(WorkloadProvider):
             apply_volumes_to_pod_spec(pod_spec, volumes)
 
         self._apply_platform_node_selector(pod_spec, platform)
+
+        # Inject the agent-identity sidecar and its pod-level requirements next
+        # to the sandbox container. No-op when identity_binding is None. Uses the
+        # pod-template labels dict so a workload-identity opt-in label lands on
+        # the pod template the controller schedules.
+        apply_identity_to_spec(
+            containers=pod_spec["containers"],
+            identity_binding=identity_binding,
+            pod_spec=pod_spec,
+            pod_labels=labels,
+        )
 
         resource_name = self._resource_name(sandbox_id)
         spec = {

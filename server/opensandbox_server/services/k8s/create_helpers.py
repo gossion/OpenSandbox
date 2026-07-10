@@ -30,6 +30,10 @@ from opensandbox_server.services.constants import (
     SANDBOX_SNAPSHOT_ID_LABEL,
 )
 from opensandbox_server.services.helpers import split_egress_env
+from opensandbox_server.services.k8s.identity_helper import (
+    IdentityBinding,
+    resolve_identity_binding,
+)
 from opensandbox_server.services.validators import calculate_expiration_or_raise
 
 logger = logging.getLogger(__name__)
@@ -49,6 +53,7 @@ class _CreateWorkloadContext:
     secure_access_token: Optional[str]
     sandbox_env: Dict[str, Optional[str]]
     egress_env: Dict[str, Optional[str]]
+    identity_binding: Optional[IdentityBinding]
 
 
 def _build_create_workload_context(
@@ -58,6 +63,7 @@ def _build_create_workload_context(
     created_at: datetime,
     egress_token_factory: Callable[[], str],
     secure_access_token_factory: Callable[[], str],
+    caller_principal: Optional[str] = None,
 ) -> _CreateWorkloadContext:
     expires_at = None
     if request.timeout is not None:
@@ -113,6 +119,12 @@ def _build_create_workload_context(
         )
         egress_env = {}
 
+    # Resolve the agent-identity binding (if the request named one). Returns
+    # None when no binding was requested; raises IdentityNotAuthorizedError when
+    # a binding was requested but cannot be satisfied (mapped to HTTP 403 by the
+    # caller). Authorization of the caller for the ref happens upstream.
+    identity_binding = resolve_identity_binding(request, app_config, caller_principal)
+
     return _CreateWorkloadContext(
         labels=labels,
         annotations=annotations,
@@ -126,4 +138,5 @@ def _build_create_workload_context(
         secure_access_token=secure_access_token,
         sandbox_env=sandbox_env,
         egress_env=egress_env,
+        identity_binding=identity_binding,
     )

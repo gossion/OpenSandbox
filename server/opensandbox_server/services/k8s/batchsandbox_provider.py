@@ -39,6 +39,7 @@ from opensandbox_server.services.k8s.image_pull_secret_helper import (
 from opensandbox_server.services.k8s.batchsandbox_template import BatchSandboxTemplateManager
 from opensandbox_server.services.k8s.client import K8sClient
 from opensandbox_server.services.k8s.egress_helper import apply_egress_to_spec
+from opensandbox_server.services.k8s.identity_helper import IdentityBinding, apply_identity_to_spec
 from opensandbox_server.services.validators import ensure_egress_runtime_compatible
 from opensandbox_server.services.k8s.provider_common import (
     DEFAULT_ENTRYPOINT,
@@ -122,6 +123,7 @@ class BatchSandboxProvider(WorkloadProvider):
         credential_proxy_enabled: bool = False,
         resource_requests: Optional[Dict[str, str]] = None,
         egress_env: Optional[Dict[str, Optional[str]]] = None,
+        identity_binding: Optional[IdentityBinding] = None,
     ) -> Dict[str, Any]:
         """Create a BatchSandbox in template mode or pool mode."""
         extensions = extensions or {}
@@ -244,6 +246,16 @@ class BatchSandboxProvider(WorkloadProvider):
 
         if volumes:
             apply_volumes_to_pod_spec(pod_spec, volumes)
+
+        # Inject the agent-identity sidecar and its pod-level requirements next
+        # to the sandbox container. No-op when identity_binding is None. Merges
+        # any opt-in labels into the pod-template labels dict below.
+        apply_identity_to_spec(
+            containers=containers,
+            identity_binding=identity_binding,
+            pod_spec=pod_spec,
+            pod_labels=labels,
+        )
 
         spec: Dict[str, Any] = {
             "replicas": 1,

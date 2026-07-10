@@ -22,6 +22,7 @@ from typing import Dict, List, Any, Optional
 
 from opensandbox_server.api.schema import Endpoint, ImageSpec, NetworkPolicy, PlatformSpec, Volume
 from opensandbox_server.config import EGRESS_MODE_DNS
+from opensandbox_server.services.k8s.identity_helper import IdentityBinding
 
 
 class WorkloadProvider(ABC):
@@ -55,6 +56,7 @@ class WorkloadProvider(ABC):
         credential_proxy_enabled: bool = False,
         resource_requests: Optional[Dict[str, str]] = None,
         egress_env: Optional[Dict[str, Optional[str]]] = None,
+        identity_binding: Optional[IdentityBinding] = None,
     ) -> Dict[str, Any]:
         """
         Create a new workload resource.
@@ -78,6 +80,9 @@ class WorkloadProvider(ABC):
             egress_mode: Sidecar ``OPENSANDBOX_EGRESS_MODE`` (from app ``[egress].mode`` when using network policy).
             credential_proxy_enabled: Enable transparent MITM support required by Credential Vault injection.
             volumes: Optional list of volume mounts for the sandbox.
+            identity_binding: Optional resolved agent-identity binding. When
+                provided, an identity sidecar and its pod-level requirements
+                (ServiceAccount, opt-in labels) are injected into the workload.
 
         Returns:
             Dict containing workload metadata (name, uid, etc.)

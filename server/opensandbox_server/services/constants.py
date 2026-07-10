@@ -35,6 +35,12 @@ SANDBOX_EGRESS_AUTH_TOKEN_METADATA_KEY = "opensandbox.io/egress-auth-token"
 OPEN_SANDBOX_SECURE_ACCESS_HEADER = "OpenSandbox-Secure-Access"
 SANDBOX_SECURE_ACCESS_TOKEN_METADATA_KEY = "opensandbox.io/secure-access-token"
 
+# Environment variable injected into the sandbox container holding the local
+# address of the identity sidecar (e.g. "http://localhost:5000"). This is an
+# address, not a credential: agent code reads this one variable to locate the
+# sidecar and stays portable across identity resolvers.
+OPENSANDBOX_IDENTITY_ENDPOINT = "OPENSANDBOX_IDENTITY_ENDPOINT"
+
 # Environment variable name for passing network policy to egress sidecar
 EGRESS_RULES_ENV = "OPENSANDBOX_EGRESS_RULES"
 # Must match components/egress/pkg/constants/configuration.go EnvEgressMode

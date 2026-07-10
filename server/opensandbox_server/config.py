@@ -168,6 +168,63 @@ class RenewIntentConfig(BaseModel):
     )
 
 
+class IdentityGrantsConfig(BaseModel):
+    """Caller -> allowed binding-refs authorization store configuration.
+
+    Gates which agent-identity bindings a caller principal (the tenant name from
+    the request's API key) may request. Deny-by-default: when this block is
+    absent, every requested binding is denied.
+    """
+
+    provider: Literal["file"] = Field(
+        default="file",
+        description="Identity-grants store type. Currently only 'file' is supported.",
+    )
+    path: Optional[str] = Field(
+        default=None,
+        description=(
+            "Path to the identity-grants TOML file. When unset, resolves from the "
+            "SANDBOX_IDENTITY_GRANTS_CONFIG_PATH env var, then a default under "
+            "~/.opensandbox/identity_grants.toml."
+        ),
+    )
+
+
+class IdentityConfig(BaseModel):
+    """Agent-identity binding configuration.
+
+    Selects which out-of-core identity resolver (if any) may satisfy a sandbox's
+    requested ``identity.binding``. When ``resolver`` is unset, any caller-supplied
+    binding is denied (deny-by-default): the core ships with no resolver of its own.
+    The named resolver is registered by a provider-specific adapter at startup; the
+    core never learns which cloud it targets.
+    """
+
+    resolver: Optional[str] = Field(
+        default=None,
+        description=(
+            "Name of the registered identity resolver that may satisfy requested "
+            "identity bindings (e.g. an out-of-core adapter selected by name). When "
+            "unset, all requested bindings are denied."
+        ),
+    )
+    grants: Optional[IdentityGrantsConfig] = Field(
+        default=None,
+        description=(
+            "Caller authorization store for identity bindings. When absent, all "
+            "requested bindings are denied (deny-by-default)."
+        ),
+    )
+    options: Dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Opaque configuration bag for the selected resolver adapter. The core "
+            "never interprets these keys; the named adapter parses its own schema "
+            "from here (set under [identity.options] in TOML)."
+        ),
+    )
+
+
 _KEY_ID_RE = re.compile(r"^[0-9a-z]$")
 
 
@@ -957,6 +1014,14 @@ class AppConfig(BaseModel):
         description="Persistence backend configuration for server-managed resources.",
     )
     egress: Optional[EgressConfig] = None
+    identity: Optional[IdentityConfig] = Field(
+        default=None,
+        description=(
+            "Agent-identity binding configuration. When present with a configured "
+            "resolver, sandboxes may bind to a first-class cloud identity delivered "
+            "by an identity sidecar. When absent, all requested bindings are denied."
+        ),
+    )
     secure_runtime: Optional[SecureRuntimeConfig] = Field(
         default=None,
         description="Secure container runtime configuration (gVisor, Kata, Firecracker).",
@@ -1080,6 +1145,8 @@ __all__ = [
     "AppConfig",
     "RenewIntentConfig",
     "RenewIntentRedisConfig",
+    "IdentityConfig",
+    "IdentityGrantsConfig",
     "ServerConfig",
     "LogConfig",
     "RuntimeConfig",

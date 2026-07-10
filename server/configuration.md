@@ -32,8 +32,9 @@ Example files in this repository:
 11. [`[store]`](#store)
 12. [`[secure_runtime]`](#secure_runtime)
 13. [`[renew_intent]`](#renew_intent--experimental)
-14. [Environment variables (outside TOML)](#environment-variables-outside-toml)
-15. [Cross-field validation rules](#cross-field-validation-rules)
+14. [`[identity]`](#identity--agent-identity-binding)
+15. [Environment variables (outside TOML)](#environment-variables-outside-toml)
+16. [Cross-field validation rules](#cross-field-validation-rules)
 
 ---
 
@@ -53,6 +54,7 @@ Example files in this repository:
 | `[store]` | No | Server-managed persistent metadata backend |
 | `[secure_runtime]` | No | gVisor / Kata / Firecracker |
 | `[renew_intent]` | No | Experimental auto-renew on access |
+| `[identity]` | No | Bind a sandbox to an agent identity via a named resolver adapter |
 
 ---
 
@@ -293,6 +295,49 @@ Use **dotted keys** under the same table for Redis (valid in TOML):
 | `redis.consumer_concurrency` | integer | `8` | Concurrent BRPOP workers (≥ 1). |
 
 Per-sandbox enablement uses create request extensions (see OSEP-0009 and `example.config.toml` comments).
+
+---
+
+## `[identity]` — agent-identity binding
+
+Bind a sandbox to a first-class **agent identity** it acts as (read a secret store, pull an image, call a model endpoint) with **no long-lived credentials in the sandbox image**. The core is vendor-neutral: it defines only the binding seam and delegates all cloud specifics to a named **resolver adapter** selected here. Off by default (no `[identity]` block ⇒ every requested binding is denied).
+
+How a request opts in: the create-sandbox `extensions` map carries `identity.binding = "<ref>"`, an opaque, authorizable reference. The core never interprets the ref; it authorizes the caller for it (below), then hands it to the configured resolver, which returns an identity sidecar injected next to the sandbox. The sandbox container receives only `OPENSANDBOX_IDENTITY_ENDPOINT` (a pod-local address), never a credential.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `resolver` | string \| omitted | `null` | Name of the identity-resolver adapter that may satisfy requested bindings (e.g. an out-of-core integration under `integrations/<resolver>`). When unset, **all** requested bindings are denied. |
+| `grants.provider` | string | `"file"` | Caller→binding authorization store type. Currently only `"file"`. |
+| `grants.path` | string \| omitted | `null` | Path to the identity-grants TOML. When unset, resolves from `SANDBOX_IDENTITY_GRANTS_CONFIG_PATH`, then `~/.opensandbox/identity_grants.toml`. |
+| `options.*` | table | `{}` | **Opaque** bag parsed only by the named `resolver` adapter. The core never reads these keys; see the selected adapter's README for its schema. |
+
+**Authorization is deny-by-default.** A binding is honored only when the caller principal (the tenant name resolved from the request's API key) is explicitly granted that ref in the grants store. A request naming a ref the caller is not granted — or any ref when no `[identity]`/resolver is configured — fails with **HTTP 403**; it is never silently dropped. The grants file:
+
+```toml
+[[grants]]
+caller = "team-alpha"
+bindings = ["prod-reader", "staging-writer"]
+
+[[grants]]
+caller = "team-beta"
+bindings = ["prod-reader"]
+```
+
+Example (selecting an out-of-core adapter by name; `options` keys belong to that adapter, not the core):
+
+```toml
+[identity]
+# The resolver name matches an integration package under integrations/<name>,
+# registered at startup. See that adapter's README for its options schema.
+resolver = "<adapter-name>"
+
+[identity.grants]
+path = "/etc/opensandbox/identity_grants.toml"
+
+[identity.options]
+# Opaque to the core — parsed only by the selected adapter. See its README.
+# key = "value"
+```
 
 ---
 

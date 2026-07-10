@@ -88,3 +88,16 @@ redis.enabled = false
 # redis.dsn = "redis://127.0.0.1:6379/0"
 # redis.queue_key = "opensandbox:renew:intent"
 # redis.consumer_concurrency = 8
+
+# Agent-identity binding. Off by default (no resolver ⇒ every requested binding
+# is denied). Bind a sandbox to a cloud identity via a named, out-of-core resolver
+# adapter; no credentials land in the sandbox image. See server/configuration.md
+# and the selected adapter's README. Uncomment and set a resolver to enable.
+# [identity]
+# resolver = "<adapter-name>"          # matches integrations/<name>, registered at startup
+#
+# [identity.grants]                     # deny-by-default caller→binding-ref authorization
+# path = "/etc/opensandbox/identity_grants.toml"
+#
+# [identity.options]                    # opaque to the core; parsed only by the adapter
+# # key = "value"                       # see the adapter README for its schema

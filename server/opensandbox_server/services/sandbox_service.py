@@ -49,6 +49,9 @@ class SandboxService(ABC):
     def set_tenant_provider(self, provider: object) -> None:
         """Inject tenant provider (no-op for non-K8s implementations)."""
 
+    def set_identity_grant_store(self, store: object) -> None:
+        """Inject identity-grant store (no-op for non-K8s implementations)."""
+
     @staticmethod
     def generate_sandbox_id() -> str:
         """

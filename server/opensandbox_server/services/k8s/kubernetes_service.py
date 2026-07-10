@@ -33,7 +33,7 @@ from opensandbox_server.extensions import (
     apply_extensions_to_mapping,
     extract_extensions_from_mapping,
 )
-from opensandbox_server.extensions.keys import ACCESS_RENEW_EXTEND_SECONDS_METADATA_KEY
+from opensandbox_server.extensions.keys import ACCESS_RENEW_EXTEND_SECONDS_METADATA_KEY, IDENTITY_BINDING_KEY
 from opensandbox_server.api.schema import (
     CreateSandboxRequest,
     CreateSandboxResponse,
@@ -52,11 +52,13 @@ from opensandbox_server.services.constants import (
     SANDBOX_MANAGED_VOLUMES_LABEL,
     SandboxErrorCodes,
 )
+from opensandbox_server.authz.identity_grants import IdentityGrantStore
 from opensandbox_server.services.endpoint_auth import generate_egress_token, generate_secure_access_token
 from opensandbox_server.services.extension_service import ExtensionService
 from opensandbox_server.services.helpers import format_ingress_endpoint
 from opensandbox_server.services.k8s.create_helpers import _build_create_workload_context
 from opensandbox_server.services.k8s.error_helpers import _build_k8s_api_error, _is_not_found_error
+from opensandbox_server.services.k8s.identity_helper import IdentityNotAuthorizedError
 from opensandbox_server.services.k8s.k8s_diagnostics import K8sDiagnosticsMixin
 from opensandbox_server.services.k8s.endpoint_resolver import _attach_egress_auth_headers, _attach_secure_access_headers
 from opensandbox_server.services.k8s.list_helpers import _build_list_sandboxes_response
@@ -147,6 +149,7 @@ class KubernetesSandboxService(K8sDiagnosticsMixin, SandboxService, ExtensionSer
         self.namespace = self.app_config.kubernetes.namespace
         self.execd_image = runtime_config.execd_image
         self._tenant_provider: Optional[TenantProvider] = None
+        self._identity_grant_store: Optional[IdentityGrantStore] = None
 
         try:
             self.k8s_client = K8sClient(self.app_config.kubernetes)
@@ -189,6 +192,27 @@ class KubernetesSandboxService(K8sDiagnosticsMixin, SandboxService, ExtensionSer
 
     def set_tenant_provider(self, provider: object) -> None:
         self._tenant_provider = provider  # type: ignore[assignment]
+
+    def set_identity_grant_store(self, store: object) -> None:
+        self._identity_grant_store = store  # type: ignore[assignment]
+
+    def _authorize_identity_binding(
+        self, request: CreateSandboxRequest, caller_principal: Optional[str]
+    ) -> None:
+        """Enforce caller authorization for a requested identity binding.
+
+        No-op when no ``identity.binding`` is requested (the common path). When a
+        binding *is* requested, the caller must be explicitly granted that ref by
+        the identity-grant store; otherwise raise IdentityNotAuthorizedError,
+        which the create_sandbox handler maps to HTTP 403. Deny-by-default: a
+        missing store denies every requested binding.
+        """
+        binding_ref = (request.extensions or {}).get(IDENTITY_BINDING_KEY)
+        if not binding_ref:
+            return
+        store = self._identity_grant_store
+        if store is None or not store.authorize(caller_principal, binding_ref):
+            raise IdentityNotAuthorizedError(binding_ref)
 
     def _resolve_namespace(self) -> str:
         tenant = get_current_tenant()
@@ -765,6 +789,13 @@ class KubernetesSandboxService(K8sDiagnosticsMixin, SandboxService, ExtensionSer
         workload_left_alive = False
         created_managed_pvcs: list[str] = []
         try:
+            caller_tenant = get_current_tenant()
+            caller_principal = caller_tenant.name if caller_tenant else None
+            # Authorize any requested identity binding up-front, before the
+            # resolver runs or any PVC/context side effects happen. Deny-by-default:
+            # a caller may only obtain a binding it has been explicitly granted,
+            # never one that merely exists (closes cross-caller impersonation).
+            self._authorize_identity_binding(request, caller_principal)
             context = _build_create_workload_context(
                 app_config=self.app_config,
                 request=request,
@@ -772,6 +803,7 @@ class KubernetesSandboxService(K8sDiagnosticsMixin, SandboxService, ExtensionSer
                 created_at=created_at,
                 egress_token_factory=generate_egress_token,
                 secure_access_token_factory=generate_secure_access_token,
+                caller_principal=caller_principal,
             )
             apply_access_renew_extend_seconds_to_mapping(context.annotations, request.extensions)
             apply_extensions_to_mapping(context.annotations, request.extensions)
@@ -843,6 +875,7 @@ class KubernetesSandboxService(K8sDiagnosticsMixin, SandboxService, ExtensionSer
                     egress_mode=context.egress_mode,
                     credential_proxy_enabled=context.credential_proxy_enabled,
                     egress_env=context.egress_env,
+                    identity_binding=context.identity_binding,
                     volumes=request.volumes,
                     platform=request.platform,
                 )
@@ -969,6 +1002,19 @@ class KubernetesSandboxService(K8sDiagnosticsMixin, SandboxService, ExtensionSer
 
         except HTTPException:
             raise
+        except IdentityNotAuthorizedError as e:
+            # A binding was requested but cannot be satisfied (no resolver
+            # configured, or the caller is not authorized for it). Never
+            # silently drop it — surface a 403 so a caller can never name an
+            # identity and quietly run without it.
+            logger.warning(f"Identity binding denied for sandbox creation: {e}")
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": SandboxErrorCodes.INVALID_PARAMETER,
+                    "message": str(e),
+                },
+            ) from e
         except ValueError as e:
             logger.error(f"Invalid parameters for sandbox creation: {e}")
             raise HTTPException(

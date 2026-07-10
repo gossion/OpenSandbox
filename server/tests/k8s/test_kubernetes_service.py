@@ -2254,3 +2254,104 @@ class TestPatchSandboxMetadata:
         assert sandbox.metadata == {"env": "stage"}
         # Pre-patch read only; no second get_workload after patch_labels.
         assert k8s_service.workload_provider.get_workload.call_count == 1
+
+
+class TestAuthorizeIdentityBinding:
+    """The create_sandbox prologue gate that enforces caller authorization.
+
+    Verifies deny-by-default and the cross-caller impersonation regression
+    before any context/PVC side effects. The gate raises
+    IdentityNotAuthorizedError, which create_sandbox maps to HTTP 403.
+    """
+
+    def _request(self, binding_ref=None):
+        from opensandbox_server.api.schema import CreateSandboxRequest, ImageSpec, ResourceLimits
+        from opensandbox_server.extensions.keys import IDENTITY_BINDING_KEY
+
+        extensions = {IDENTITY_BINDING_KEY: binding_ref} if binding_ref else None
+        return CreateSandboxRequest(
+            image=ImageSpec(uri="python:3.9"),
+            entrypoint=["/bin/sh"],
+            resourceLimits=ResourceLimits(root={"cpu": "1", "memory": "1Gi"}),
+            extensions=extensions,
+        )
+
+    def test_no_binding_requested_is_noop_without_store(self, k8s_service):
+        """The common path: no identity.binding key → gate is a no-op even
+        when no grant store is configured."""
+        assert k8s_service._identity_grant_store is None
+        # Should not raise.
+        k8s_service._authorize_identity_binding(self._request(), "team-alpha")
+
+    def test_binding_requested_no_store_denied(self, k8s_service):
+        """Deny-by-default: a requested binding with no store raises."""
+        from opensandbox_server.services.k8s.identity_helper import IdentityNotAuthorizedError
+
+        assert k8s_service._identity_grant_store is None
+        with pytest.raises(IdentityNotAuthorizedError) as exc:
+            k8s_service._authorize_identity_binding(self._request("prod-reader"), "team-alpha")
+        assert exc.value.binding_ref == "prod-reader"
+
+    def test_authorized_binding_passes(self, k8s_service):
+        store = MagicMock()
+        store.authorize.return_value = True
+        k8s_service.set_identity_grant_store(store)
+
+        k8s_service._authorize_identity_binding(self._request("prod-reader"), "team-alpha")
+        store.authorize.assert_called_once_with("team-alpha", "prod-reader")
+
+    def test_unauthorized_binding_denied(self, k8s_service):
+        from opensandbox_server.services.k8s.identity_helper import IdentityNotAuthorizedError
+
+        store = MagicMock()
+        store.authorize.return_value = False
+        k8s_service.set_identity_grant_store(store)
+
+        with pytest.raises(IdentityNotAuthorizedError):
+            k8s_service._authorize_identity_binding(self._request("prod-reader"), "team-alpha")
+
+    def test_cross_caller_impersonation_denied(self, k8s_service):
+        """Caller B naming caller A's binding is denied by the store's decision.
+
+        The gate passes the *actual* caller principal to the store, so a
+        forged ref cannot escape the per-caller grant check.
+        """
+        from opensandbox_server.services.k8s.identity_helper import IdentityNotAuthorizedError
+
+        # Store grants staging-writer only to team-alpha.
+        store = MagicMock()
+        store.authorize.side_effect = lambda caller, ref: (
+            caller == "team-alpha" and ref == "staging-writer"
+        )
+        k8s_service.set_identity_grant_store(store)
+
+        # team-alpha is allowed ...
+        k8s_service._authorize_identity_binding(self._request("staging-writer"), "team-alpha")
+        # ... team-beta naming the same ref is denied.
+        with pytest.raises(IdentityNotAuthorizedError):
+            k8s_service._authorize_identity_binding(self._request("staging-writer"), "team-beta")
+
+    def test_none_caller_denied(self, k8s_service):
+        """An unauthenticated caller (None principal) cannot obtain a binding."""
+        from opensandbox_server.services.k8s.identity_helper import IdentityNotAuthorizedError
+
+        store = MagicMock()
+        # A correct store denies None; assert the gate consults it and propagates.
+        store.authorize.return_value = False
+        k8s_service.set_identity_grant_store(store)
+
+        with pytest.raises(IdentityNotAuthorizedError):
+            k8s_service._authorize_identity_binding(self._request("prod-reader"), None)
+
+    @pytest.mark.asyncio
+    async def test_create_sandbox_denied_binding_raises_403_before_side_effects(self, k8s_service):
+        """End-to-end: an unauthorized binding aborts create_sandbox with HTTP 403
+        in the prologue, before create_workload runs (no side effects)."""
+        request = self._request("prod-reader")  # no grant store configured → denied
+
+        with pytest.raises(HTTPException) as exc:
+            await k8s_service.create_sandbox(request)
+
+        assert exc.value.status_code == 403
+        # The gate fired before the provider was touched.
+        k8s_service.workload_provider.create_workload.assert_not_called()

@@ -23,6 +23,18 @@ ACCESS_RENEW_EXTEND_SECONDS_METADATA_KEY = "opensandbox.io/access-renew-extend-s
 # execd can use bwrap namespace isolation (OSEP-0013).
 BOOTSTRAP_EXECD_ISOLATION_KEY = "bootstrap.execd.isolation"
 
+# identity.binding extension key
+# An authorizable, opaque reference naming the agent identity the sandbox should
+# bind to. The value is resolved server-side by the configured identity resolver
+# into an injected identity sidecar; it is never a raw credential or identity name.
+IDENTITY_BINDING_KEY = "identity.binding"
+
+# identity.select extension key (optional)
+# An opaque hint used by some resolvers to pick among several eligible identities
+# for the same binding (e.g. a pooled selection). Adapter-interpreted; the core
+# never reads its meaning.
+IDENTITY_SELECT_KEY = "identity.select"
+
 # Default mount path for the isolation upper directory.
 # Must match the execd DefaultConfig().UpperRoot value.
 ISOLATION_UPPER_MOUNT_PATH = "/var/lib/execd/isolation"

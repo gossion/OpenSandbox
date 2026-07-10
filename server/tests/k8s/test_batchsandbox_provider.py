@@ -44,6 +44,8 @@ from opensandbox_server.services.constants import (
 )
 from opensandbox_server.services.k8s.batchsandbox_provider import BatchSandboxProvider
 from opensandbox_server.services.constants import OPENSANDBOX_EGRESS_TOKEN
+from opensandbox_server.services.constants import OPENSANDBOX_IDENTITY_ENDPOINT
+from opensandbox_server.services.k8s.identity_helper import IdentityBinding
 from opensandbox_server.services.k8s.image_pull_secret_helper import IMAGE_AUTH_SECRET_PREFIX
 from opensandbox_server.services.k8s.volume_helper import apply_volumes_to_pod_spec
 
@@ -2971,3 +2973,86 @@ spec:
         assert by_path["/path/to/skills"].get("subPath") == "skill-hub/publish"
         assert by_path["/path/to/draft"]["name"] == "skills"
         assert by_path["/path/to/draft"].get("subPath") == "skill-hub/draft"
+
+
+class TestBatchSandboxProviderIdentity:
+    """BatchSandboxProvider agent-identity sidecar injection tests."""
+
+    def test_create_workload_without_binding_no_identity_sidecar(self, mock_k8s_client):
+        provider = BatchSandboxProvider(mock_k8s_client)
+        mock_k8s_client.create_custom_object.return_value = {
+            "metadata": {"name": "test-id", "uid": "test-uid"}
+        }
+
+        provider.create_workload(
+            sandbox_id="test-id",
+            namespace="test-ns",
+            image_spec=ImageSpec(uri="python:3.11"),
+            entrypoint=["/bin/bash"],
+            env={},
+            resource_limits={"cpu": "1", "memory": "1Gi"},
+            labels={"opensandbox.io/id": "test-id"},
+            expires_at=None,
+            execd_image="execd:latest",
+        )
+
+        pod_spec = mock_k8s_client.create_custom_object.call_args.kwargs["body"][
+            "spec"
+        ]["template"]["spec"]
+        containers = pod_spec["containers"]
+
+        assert len(containers) == 1
+        assert pod_spec["automountServiceAccountToken"] is False
+        assert "serviceAccountName" not in pod_spec
+
+    def test_create_workload_with_binding_injects_sidecar_and_pod_mutations(
+        self, mock_k8s_client
+    ):
+        provider = BatchSandboxProvider(mock_k8s_client)
+        mock_k8s_client.create_custom_object.return_value = {
+            "metadata": {"name": "test-id", "uid": "test-uid"}
+        }
+
+        binding = IdentityBinding(
+            sidecar={"name": "identity", "image": "sidecar:1.0", "ports": [{"containerPort": 5000}]},
+            sa_name="server-owned-sa",
+            endpoint="http://localhost:5000",
+            pod_labels={"identity.opt-in/use": "true"},
+        )
+
+        provider.create_workload(
+            sandbox_id="test-id",
+            namespace="test-ns",
+            image_spec=ImageSpec(uri="python:3.11"),
+            entrypoint=["/bin/bash"],
+            env={},
+            resource_limits={"cpu": "1", "memory": "1Gi"},
+            labels={"opensandbox.io/id": "test-id"},
+            expires_at=None,
+            execd_image="execd:latest",
+            identity_binding=binding,
+        )
+
+        template = mock_k8s_client.create_custom_object.call_args.kwargs["body"][
+            "spec"
+        ]["template"]
+        pod_spec = template["spec"]
+        containers = pod_spec["containers"]
+
+        # Identity sidecar appended next to the sandbox container.
+        assert len(containers) == 2
+        identity = next((c for c in containers if c["name"] == "identity"), None)
+        assert identity is not None
+        assert identity["image"] == "sidecar:1.0"
+
+        # Pod-level mutations from the neutral binding fields.
+        assert pod_spec["serviceAccountName"] == "server-owned-sa"
+        assert pod_spec["automountServiceAccountToken"] is True
+
+        # Opt-in label merged into the pod-template labels.
+        assert template["metadata"]["labels"]["identity.opt-in/use"] == "true"
+
+        # Endpoint surfaced to the sandbox container only.
+        sandbox = next(c for c in containers if c["name"] == "sandbox")
+        sandbox_env = {e["name"]: e["value"] for e in sandbox.get("env", [])}
+        assert sandbox_env[OPENSANDBOX_IDENTITY_ENDPOINT] == "http://localhost:5000"

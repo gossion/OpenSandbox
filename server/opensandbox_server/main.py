@@ -66,6 +66,49 @@ def _build_tenant_provider(config) -> TenantProvider | None:
 
 tenant_provider: TenantProvider | None = _build_tenant_provider(app_config)
 
+
+def _build_identity_grant_store(config):
+    identity = getattr(config, "identity", None)
+    grants = getattr(identity, "grants", None) if identity is not None else None
+    if grants is None:
+        return None
+    from opensandbox_server.authz.identity_grants import FileIdentityGrantStore
+
+    return FileIdentityGrantStore(grants.path)
+
+
+identity_grant_store = _build_identity_grant_store(app_config)
+
+
+def _register_identity_resolver(config) -> None:
+    """Load the selected identity-resolver adapter by name and register it.
+
+    The adapter module lives under ``integrations.<resolver>`` and exposes a
+    ``register()`` entrypoint that binds its resolver into the neutral registry.
+    The core never hardcodes any adapter name — it is chosen entirely by the
+    operator via ``[identity] resolver``.
+    """
+    identity = getattr(config, "identity", None)
+    resolver = getattr(identity, "resolver", None) if identity is not None else None
+    if not resolver:
+        return
+    import importlib
+
+    module_name = f"opensandbox_server.integrations.{resolver}"
+    try:
+        adapter = importlib.import_module(module_name)
+    except ImportError as exc:
+        logger.error("Identity resolver adapter '%s' could not be imported: %s", resolver, exc)
+        raise
+    register = getattr(adapter, "register", None)
+    if not callable(register):
+        raise RuntimeError(
+            f"Identity resolver adapter '{module_name}' has no callable register()."
+        )
+    register()
+    logger.info("Registered identity resolver adapter: %s", resolver)
+
+
 from opensandbox_server.api.devops import router as devops_router  # noqa: E402
 from opensandbox_server.api.pool import router as pool_router  # noqa: E402
 from opensandbox_server.api.lifecycle import router, sandbox_service, snapshot_service  # noqa: E402
@@ -80,6 +123,10 @@ from opensandbox_server.services.runtime_resolver import (  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
+# Register the selected identity-resolver adapter (if any) once the logger
+# exists. Chosen entirely by [identity] resolver; the core hardcodes no adapter.
+_register_identity_resolver(app_config)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if tenant_provider is None:
@@ -92,6 +139,10 @@ async def lifespan(app: FastAPI):
     if tenant_provider is not None:
         tenant_provider.start()
         sandbox_service.set_tenant_provider(tenant_provider)
+
+    if identity_grant_store is not None:
+        identity_grant_store.start()
+        sandbox_service.set_identity_grant_store(identity_grant_store)
 
     from anyio.to_thread import current_default_thread_limiter
 
@@ -148,6 +199,8 @@ async def lifespan(app: FastAPI):
     snapshot_service.close()
     if tenant_provider is not None:
         tenant_provider.close()
+    if identity_grant_store is not None:
+        identity_grant_store.close()
     await app.state.http_client.aclose()
 
 
